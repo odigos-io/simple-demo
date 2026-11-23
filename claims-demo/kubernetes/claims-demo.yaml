@@ -1,0 +1,191 @@
+# Harbor Insurance claims intake, for Odigos interrogations.
+# Set the image (IMAGE) before applying: sed "s#IMAGE#<registry>/claims-demo:<tag>#" claims-demo.yaml | kubectl apply -f -
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: claims-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claims-intake
+  namespace: claims-demo
+  labels:
+    app: claims-intake
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: claims-intake
+  template:
+    metadata:
+      labels:
+        app: claims-intake
+    spec:
+      containers:
+        - name: claims-intake
+          image: IMAGE
+          ports:
+            - containerPort: 8080
+          env:
+            - name: SCENARIO
+              value: hidden-cpu
+            - name: POLICY_SERVICE_URL
+              value: http://policy-service:8080
+          readinessProbe:
+            httpGet:
+              path: /admin/scenario
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 750m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: claims-intake
+  namespace: claims-demo
+spec:
+  selector:
+    app: claims-intake
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: policy-service
+  namespace: claims-demo
+  labels:
+    app: policy-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: policy-service
+  template:
+    metadata:
+      labels:
+        app: policy-service
+    spec:
+      containers:
+        - name: policy-service
+          image: IMAGE
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /internal/policies/pol_1
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: policy-service
+  namespace: claims-demo
+spec:
+  selector:
+    app: policy-service
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+# About one claim a second, with reads and an occasional document upload.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: load-generator
+  namespace: claims-demo
+data:
+  load.sh: |
+    #!/bin/sh
+    URL=http://claims-intake:8080
+    DESCRIPTIONS="Water damage to kitchen floor after pipe burst|Rear bumper dent in parking lot|Laptop stolen from car|Hail damage to roof|Windshield cracked on highway|Smoke damage after kitchen fire"
+    i=0
+    while true; do
+      i=$((i + 1))
+      customer=$((RANDOM % 60)); policy=$((RANDOM % 400)); count=$((1 + RANDOM % 4))
+      items=""
+      for k in $(seq 1 $count); do
+        items="$items{\"sku\":\"SKU-$k$((RANDOM % 90))\",\"description\":\"item $k\",\"amount\":$((50 + RANDOM % 2500))},"
+      done
+      description=$(echo "$DESCRIPTIONS" | cut -d'|' -f$((1 + RANDOM % 6)))
+      id=$(curl -s -m 10 -H 'Content-Type: application/json' \
+        -d "{\"customerId\":\"cus_$customer\",\"policyId\":\"pol_$policy\",\"description\":\"$description\",\"items\":[${items%,}]}" \
+        $URL/api/claims | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      curl -s -m 5 -o /dev/null "$URL/api/claims?customerId=cus_$customer"
+      [ -n "$id" ] && curl -s -m 5 -o /dev/null "$URL/api/claims/$id"
+      [ $((i % 5)) -eq 0 ] && [ -n "$id" ] && curl -s -m 10 -o /dev/null -X POST --data-binary "receipt-$i" \
+        -H 'Content-Type: application/octet-stream' "$URL/api/claims/$id/documents"
+      sleep 0.5
+    done
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: load-generator
+  namespace: claims-demo
+  labels:
+    app: load-generator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: load-generator
+  template:
+    metadata:
+      labels:
+        app: load-generator
+    spec:
+      containers:
+        - name: load-generator
+          image: curlimages/curl:8.10.1
+          command: ["sh", "/scripts/load.sh"]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+      volumes:
+        - name: scripts
+          configMap:
+            name: load-generator
+---
+# Odigos instruments the two services (not the load generator).
+apiVersion: odigos.io/v1alpha1
+kind: Source
+metadata:
+  name: claims-intake
+  namespace: claims-demo
+spec:
+  workload:
+    kind: Deployment
+    name: claims-intake
+    namespace: claims-demo
+---
+apiVersion: odigos.io/v1alpha1
+kind: Source
+metadata:
+  name: policy-service
+  namespace: claims-demo
+spec:
+  workload:
+    kind: Deployment
+    name: policy-service
+    namespace: claims-demo
