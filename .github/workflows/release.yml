@@ -10,7 +10,6 @@ permissions:
   id-token: "write"
 
 env:
-  GCP_REGISTRY: us-central1-docker.pkg.dev/odigos-cloud/components
   GCP_PRIVATE_REGISTRY: us-central1-docker.pkg.dev/odigos-cloud/components-private
   DEPOT_REGISTRY_HOST: p0xd21zf5r.registry.depot.dev
   DEPOT_REGISTRY: p0xd21zf5r.registry.depot.dev/test/simple-demo
@@ -65,24 +64,20 @@ jobs:
           username: x-token
           password: ${{ secrets.DEPOT_PUSH_TOKEN_TEST_IMAGES }}
 
-      # Build packages (both archs) and multi-arch image; image is pushed to GCP_REGISTRY when PUSH=1,
-      # then the same manifest is copied to GCP_PRIVATE_REGISTRY so both registries hold an identical image.
+      # Build packages (both archs) and multi-arch image; image is pushed to GCP_PRIVATE_REGISTRY when PUSH=1.
       - name: Build and package ${{ matrix.service }}
         working-directory: ${{ matrix.service }}
         run: |
           make -j package-all build-all \
             TAG="${{ env.TAG }}" \
-            REGISTRY="${{ env.GCP_REGISTRY }}" \
+            REGISTRY="${{ env.GCP_PRIVATE_REGISTRY }}" \
             PUSH=1
-          docker buildx imagetools create \
-            --tag "${{ env.GCP_PRIVATE_REGISTRY }}/odigos-demo-${{ matrix.service }}:${{ env.TAG }}" \
-            "${{ env.GCP_REGISTRY }}/odigos-demo-${{ matrix.service }}:${{ env.TAG }}"
 
       # Copy the multi-arch manifest list from GCP to the Depot registry (repos are named test/simple-demo/<service>).
       - name: Tag and push multi-arch image to Depot Registry
         run: |
           docker buildx imagetools create --tag "${{ env.DEPOT_REGISTRY }}/${{ matrix.service }}:${{ env.TAG }}" \
-            "${{ env.GCP_REGISTRY }}/odigos-demo-${{ matrix.service }}:${{ env.TAG }}"
+            "${{ env.GCP_PRIVATE_REGISTRY }}/odigos-demo-${{ matrix.service }}:${{ env.TAG }}"
 
       - name: Upload Linux packages to Artifact Registry
         if: matrix.service != 'demo'
